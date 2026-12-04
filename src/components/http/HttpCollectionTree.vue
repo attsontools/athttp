@@ -1,17 +1,13 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import type { HttpCollectionFolder, HttpCollectionRequest } from './types';
-import { folderHasVisibleContent, folderRequestCount } from './collectionTree';
+import type { HttpCollectionRequest } from './types';
+import type { CollectionFolderNode } from './collectionTree';
 import { isSchemaSpec } from './schemaItem';
 
-// 递归渲染一层 folder 及其子 folder。folder 树通过 parentId 关联,
-// 本组件渲染 parentId === folder.id 的子 folder,从而支持任意深度的 tags 分组。
+// 递归渲染预计算的可见目录节点，避免渲染期间重复扫描完整集合。
 const props = defineProps<{
-  collectionId: string;
-  folder: HttpCollectionFolder;
+  node: CollectionFolderNode;
   depth: number;
-  allFolders: HttpCollectionFolder[];
-  requestsFor: (collectionId: string, folderId: string | null) => HttpCollectionRequest[];
   menuFor: string | null;
   isCollapsed: (id: string) => boolean;
 }>();
@@ -31,46 +27,18 @@ const STEP = 14;
 // 标题左侧「箭头 + 文件夹图标」占位宽度,请求行对齐到父标题文字起点,体现从属关系
 const TITLE_ICON_WIDTH = 32;
 
-const collapsed = computed(() => props.isCollapsed(props.folder.id));
+const collapsed = computed(() => props.isCollapsed(props.node.folder.id));
 const titleIndent = computed(() => 8 + props.depth * STEP);
 // 请求行缩进 = 本层标题缩进 + 图标区宽度,使请求项左缘对齐到分组名起点
 const rowIndent = computed(() => titleIndent.value + TITLE_ICON_WIDTH);
-const requestCount = computed(() =>
-  folderRequestCount(
-    props.folder,
-    props.collectionId,
-    props.allFolders,
-    (cid, fid) => props.requestsFor(cid, fid).length
-  )
-);
-
-function childFolders(): HttpCollectionFolder[] {
-  return props.allFolders.filter(
-    (f) => f.collectionId === props.collectionId && f.parentId === props.folder.id
-  );
-}
-
-function directRequests(): HttpCollectionRequest[] {
-  return props.requestsFor(props.collectionId, props.folder.id);
-}
-
-// folder 自身或任意后代含有可见 request 才渲染,避免搜索过滤时留下空分组标题。
-function hasVisibleContent(folder: HttpCollectionFolder): boolean {
-  return folderHasVisibleContent(
-    folder,
-    props.collectionId,
-    props.allFolders,
-    (cid, fid) => props.requestsFor(cid, fid).length
-  );
-}
 </script>
 
 <template>
-  <div v-if="hasVisibleContent(folder)" class="folder">
+  <div class="folder">
     <div
       class="folder-title"
       :style="{ paddingLeft: titleIndent + 'px' }"
-      @click="emit('toggle-folder', folder.id)"
+      @click="emit('toggle-folder', node.folder.id)"
     >
       <span class="caret" :class="{ open: !collapsed }">
         <svg viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
@@ -82,13 +50,13 @@ function hasVisibleContent(folder: HttpCollectionFolder): boolean {
           <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
         </svg>
       </span>
-      <span class="folder-name">{{ folder.name }}</span>
-      <span class="folder-count">({{ requestCount }})</span>
+      <span class="folder-name">{{ node.folder.name }}</span>
+      <span class="folder-count">({{ node.requestCount }})</span>
     </div>
 
     <template v-if="!collapsed">
       <div
-        v-for="request in directRequests()"
+        v-for="request in node.requests"
         :key="request.id"
         class="request-row"
         :style="{ paddingLeft: rowIndent + 'px' }"
@@ -114,13 +82,10 @@ function hasVisibleContent(folder: HttpCollectionFolder): boolean {
       </div>
 
       <HttpCollectionTree
-        v-for="child in childFolders()"
-        :key="child.id"
-        :collection-id="collectionId"
-        :folder="child"
+        v-for="child in node.children"
+        :key="child.folder.id"
+        :node="child"
         :depth="depth + 1"
-        :all-folders="allFolders"
-        :requests-for="requestsFor"
         :menu-for="menuFor"
         :is-collapsed="isCollapsed"
         @request-click="(r, ev) => emit('request-click', r, ev)"

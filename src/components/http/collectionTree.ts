@@ -1,31 +1,75 @@
-import type { HttpCollectionFolder } from './types';
+import type { HttpCollectionFolder, HttpCollectionRequest } from './types';
 
-// folder 自身或任意后代是否含有可见 request。搜索过滤时用于收起完全为空的分组枝,
-// 避免留下没有内容的分组标题。countRequests 返回某个 folder 直属的可见 request 数量。
-export function folderHasVisibleContent(
-  folder: HttpCollectionFolder,
-  collectionId: string,
-  allFolders: HttpCollectionFolder[],
-  countRequests: (collectionId: string, folderId: string) => number
-): boolean {
-  if (countRequests(collectionId, folder.id) > 0) return true;
-  return allFolders
-    .filter((f) => f.collectionId === collectionId && f.parentId === folder.id)
-    .some((child) => folderHasVisibleContent(child, collectionId, allFolders, countRequests));
+export interface CollectionFolderNode {
+  folder: HttpCollectionFolder;
+  requests: HttpCollectionRequest[];
+  children: CollectionFolderNode[];
+  requestCount: number;
 }
 
-// 统计 folder 直属 + 所有后代 folder 下的 request 总数,用于分组标题旁的计数(如 Apifox)。
-export function folderRequestCount(
-  folder: HttpCollectionFolder,
+export interface CollectionTreeView {
+  rootRequests: Map<string, HttpCollectionRequest[]>;
+  rootFolders: Map<string, CollectionFolderNode[]>;
+}
+
+type GroupedByFolder<T> = Map<string, Map<string | null, T[]>>;
+
+function appendToGroup<T>(
+  groups: GroupedByFolder<T>,
   collectionId: string,
-  allFolders: HttpCollectionFolder[],
-  countRequests: (collectionId: string, folderId: string) => number
-): number {
-  let total = countRequests(collectionId, folder.id);
-  for (const child of allFolders) {
-    if (child.collectionId === collectionId && child.parentId === folder.id) {
-      total += folderRequestCount(child, collectionId, allFolders, countRequests);
-    }
+  folderId: string | null,
+  item: T
+): void {
+  let byFolder = groups.get(collectionId);
+  if (!byFolder) {
+    byFolder = new Map();
+    groups.set(collectionId, byFolder);
   }
-  return total;
+  const items = byFolder.get(folderId);
+  if (items) items.push(item);
+  else byFolder.set(folderId, [item]);
+}
+
+export function buildCollectionTreeView(
+  folders: HttpCollectionFolder[],
+  requests: HttpCollectionRequest[]
+): CollectionTreeView {
+  const foldersByParent: GroupedByFolder<HttpCollectionFolder> = new Map();
+  const requestsByFolder: GroupedByFolder<HttpCollectionRequest> = new Map();
+
+  for (const folder of folders) {
+    appendToGroup(foldersByParent, folder.collectionId, folder.parentId, folder);
+  }
+  for (const request of requests) {
+    appendToGroup(requestsByFolder, request.collectionId, request.folderId, request);
+  }
+
+  const rootRequests = new Map<string, HttpCollectionRequest[]>();
+  for (const [collectionId, byFolder] of requestsByFolder) {
+    rootRequests.set(collectionId, byFolder.get(null) ?? []);
+  }
+
+  const rootFolders = new Map<string, CollectionFolderNode[]>();
+  for (const [collectionId, byParent] of foldersByParent) {
+    const requestsForCollection = requestsByFolder.get(collectionId);
+    const buildNode = (folder: HttpCollectionFolder): CollectionFolderNode | null => {
+      const directRequests = requestsForCollection?.get(folder.id) ?? [];
+      const children = (byParent.get(folder.id) ?? [])
+        .map(buildNode)
+        .filter((node): node is CollectionFolderNode => node !== null);
+      const requestCount = directRequests.length
+        + children.reduce((total, child) => total + child.requestCount, 0);
+      if (requestCount === 0) return null;
+      return { folder, requests: directRequests, children, requestCount };
+    };
+
+    rootFolders.set(
+      collectionId,
+      (byParent.get(null) ?? [])
+        .map(buildNode)
+        .filter((node): node is CollectionFolderNode => node !== null)
+    );
+  }
+
+  return { rootRequests, rootFolders };
 }

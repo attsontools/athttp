@@ -1,59 +1,105 @@
 import { describe, it, expect } from 'vitest';
-import { folderHasVisibleContent, folderRequestCount } from './collectionTree';
-import type { HttpCollectionFolder } from './types';
+import { buildCollectionTreeView } from './collectionTree';
+import { makeEmptySpec, type HttpCollectionFolder, type HttpCollectionRequest } from './types';
 
 function folder(id: string, parentId: string | null): HttpCollectionFolder {
   return { id, collectionId: 'c1', parentId, name: id, orderIndex: 0, updatedAt: 0 };
 }
 
-describe('folderHasVisibleContent', () => {
-  // 树: platform > [source, sink];  另有独立的 empty
-  const platform = folder('platform', null);
-  const source = folder('source', 'platform');
-  const sink = folder('sink', 'platform');
-  const empty = folder('empty', null);
-  const all = [platform, source, sink, empty];
+function request(id: string, folderId: string | null): HttpCollectionRequest {
+  return {
+    id,
+    collectionId: 'c1',
+    folderId,
+    name: id,
+    method: 'GET',
+    spec: makeEmptySpec(),
+    orderIndex: 0,
+    updatedAt: 0
+  };
+}
 
-  it('is true when the folder itself has direct requests', () => {
-    const count = (_c: string, fid: string) => (fid === 'platform' ? 2 : 0);
-    expect(folderHasVisibleContent(platform, 'c1', all, count)).toBe(true);
+describe('buildCollectionTreeView', () => {
+  it('builds visible nested folders, root requests, and subtree counts together', () => {
+    const platform = folder('platform', null);
+    const source = folder('source', 'platform');
+    const empty = folder('empty', null);
+    const rootRequest = request('root-request', null);
+    const platformRequest = request('platform-request', 'platform');
+    const sourceRequest = request('source-request', 'source');
+
+    const view = buildCollectionTreeView(
+      [platform, source, empty],
+      [rootRequest, platformRequest, sourceRequest]
+    );
+
+    expect(view.rootRequests.get('c1')).toEqual([rootRequest]);
+    expect(view.rootFolders.get('c1')).toEqual([
+      {
+        folder: platform,
+        requests: [platformRequest],
+        children: [
+          {
+            folder: source,
+            requests: [sourceRequest],
+            children: [],
+            requestCount: 1
+          }
+        ],
+        requestCount: 2
+      }
+    ]);
   });
 
-  it('is true when a descendant has requests even if the folder is empty', () => {
-    const count = (_c: string, fid: string) => (fid === 'source' ? 1 : 0);
-    expect(folderHasVisibleContent(platform, 'c1', all, count)).toBe(true);
+  it('keeps collections isolated when folder ids overlap and preserves request order', () => {
+    const firstFolder = folder('shared', null);
+    const secondFolder = { ...folder('shared', null), collectionId: 'c2' };
+    const first = request('first', 'shared');
+    const second = request('second', 'shared');
+    const foreign = { ...request('foreign', 'shared'), collectionId: 'c2' };
+
+    const view = buildCollectionTreeView(
+      [firstFolder, secondFolder],
+      [first, second, foreign]
+    );
+
+    expect(view.rootFolders.get('c1')?.[0]).toMatchObject({
+      folder: firstFolder,
+      requests: [first, second],
+      requestCount: 2
+    });
+    expect(view.rootFolders.get('c2')?.[0]).toMatchObject({
+      folder: secondFolder,
+      requests: [foreign],
+      requestCount: 1
+    });
   });
 
-  it('is false when neither the folder nor any descendant has requests', () => {
-    const count = () => 0;
-    expect(folderHasVisibleContent(platform, 'c1', all, count)).toBe(false);
-    expect(folderHasVisibleContent(empty, 'c1', all, count)).toBe(false);
-  });
+  it('keeps a parent with matching descendants and removes empty sibling branches', () => {
+    const parent = folder('parent', null);
+    const matchingChild = folder('matching-child', 'parent');
+    const emptyChild = folder('empty-child', 'parent');
+    const match = request('match', 'matching-child');
 
-  it('only counts descendants within the same collection', () => {
-    const foreign = folder('foreign', 'platform');
-    foreign.collectionId = 'other';
-    const count = (_c: string, fid: string) => (fid === 'foreign' ? 5 : 0);
-    // foreign 属于别的 collection,不应让 platform 判定为有内容
-    expect(folderHasVisibleContent(platform, 'c1', [...all, foreign], count)).toBe(false);
-  });
-});
+    const view = buildCollectionTreeView(
+      [parent, matchingChild, emptyChild],
+      [match]
+    );
 
-describe('folderRequestCount', () => {
-  const platform = folder('platform', null);
-  const source = folder('source', 'platform');
-  const sink = folder('sink', 'platform');
-  const all = [platform, source, sink];
-
-  it('sums direct and descendant request counts', () => {
-    const count = (_c: string, fid: string) =>
-      ({ platform: 1, source: 3, sink: 2 } as Record<string, number>)[fid] ?? 0;
-    // 1 (直属) + 3 (source) + 2 (sink) = 6
-    expect(folderRequestCount(platform, 'c1', all, count)).toBe(6);
-    expect(folderRequestCount(source, 'c1', all, count)).toBe(3);
-  });
-
-  it('returns 0 for an empty folder subtree', () => {
-    expect(folderRequestCount(platform, 'c1', all, () => 0)).toBe(0);
+    expect(view.rootFolders.get('c1')).toEqual([
+      {
+        folder: parent,
+        requests: [],
+        children: [
+          {
+            folder: matchingChild,
+            requests: [match],
+            children: [],
+            requestCount: 1
+          }
+        ],
+        requestCount: 1
+      }
+    ]);
   });
 });
