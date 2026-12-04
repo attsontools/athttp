@@ -3,6 +3,7 @@ import { computed, ref } from 'vue';
 import { NButton, NInput } from 'naive-ui';
 import type { HttpCollection, HttpCollectionFolder, HttpCollectionRequest, HttpHistoryItem } from './types';
 import HttpCollectionTree from './HttpCollectionTree.vue';
+import { buildCollectionTreeView, type CollectionFolderNode } from './collectionTree';
 import { useCollapsedFolders } from '../../composables/useCollapsedFolders';
 
 const props = defineProps<{
@@ -56,6 +57,12 @@ const collectionMatches = computed(() => {
   );
 });
 
+const collectionTree = computed(() =>
+  buildCollectionTreeView(props.folders, collectionMatches.value)
+);
+const EMPTY_REQUESTS: HttpCollectionRequest[] = [];
+const EMPTY_FOLDER_NODES: CollectionFolderNode[] = [];
+
 const { isCollapsed, toggle: toggleFolder } = useCollapsedFolders();
 
 // 搜索时强制展开所有分组,避免命中项藏在折叠的分组里看不到
@@ -64,13 +71,12 @@ function isFolderCollapsed(id: string): boolean {
   return isCollapsed(id);
 }
 
-function foldersFor(collectionId: string): HttpCollectionFolder[] {
-  return props.folders.filter((f) => f.collectionId === collectionId && !f.parentId);
+function rootFoldersFor(collectionId: string): CollectionFolderNode[] {
+  return collectionTree.value.rootFolders.get(collectionId) ?? EMPTY_FOLDER_NODES;
 }
 
-function requestsFor(collectionId: string, folderId: string | null): HttpCollectionRequest[] {
-  const source = query.value.trim() ? collectionMatches.value : props.requests;
-  return source.filter((r) => r.collectionId === collectionId && r.folderId === folderId);
+function rootRequestsFor(collectionId: string): HttpCollectionRequest[] {
+  return collectionTree.value.rootRequests.get(collectionId) ?? EMPTY_REQUESTS;
 }
 
 function syncTooltip(c: HttpCollection): string {
@@ -228,7 +234,7 @@ function shortSummary(text: string | null): string {
           </div>
 
           <div
-            v-for="request in requestsFor(collection.id, null)"
+            v-for="request in rootRequestsFor(collection.id)"
             :key="request.id"
             class="request-row"
             @mousedown.left="onRequestClick(request, $event)"
@@ -246,13 +252,10 @@ function shortSummary(text: string | null): string {
           </div>
 
           <HttpCollectionTree
-            v-for="folder in foldersFor(collection.id)"
-            :key="folder.id"
-            :collection-id="collection.id"
-            :folder="folder"
+            v-for="node in rootFoldersFor(collection.id)"
+            :key="node.folder.id"
+            :node="node"
             :depth="0"
-            :all-folders="folders"
-            :requests-for="requestsFor"
             :menu-for="collectionMenuFor"
             :is-collapsed="isFolderCollapsed"
             @request-click="onRequestClick"
