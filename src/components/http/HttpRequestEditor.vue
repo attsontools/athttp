@@ -96,11 +96,8 @@ function syncUrlScroll(event: Event) {
 }
 
 // ---- Params <-> URL 双向同步 ----
-// 用 flush: 'sync' 让守卫在同一批变更内生效，避免 Vue 默认异步 flush 让
-// syncing 在两个 watcher 之间被反复重置，触发 <HttpTool> 的递归更新告警。
-// 再叠加一层"输出等值则不 emit"防御，杜绝无意义的往返。
-let syncing = false;
-
+// 一次观察两侧，避免父组件回传 spec 时两个同步 watcher 使用旧参数互相覆盖。
+// URL 编辑优先保留原文；参数回传与 URL 等价时不重新赋值，保留原生撤销历史。
 function kvListEqual(a: KV[], b: KV[]): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) {
@@ -115,51 +112,34 @@ function encodeParamValue(v: string): string {
 }
 
 watch(
-  () => props.spec.url,
-  () => {
-    if (syncing) return;
-    syncing = true;
-    try {
-      const idx = props.spec.url.indexOf('?');
-      if (idx < 0) return;
-      const q = new URLSearchParams(props.spec.url.slice(idx + 1));
-      const nextParams: KV[] = [];
-      q.forEach((v, k) => {
-        nextParams.push({ key: k, value: v, enabled: true });
+  () => [props.spec.url, props.spec.queryParams] as const,
+  ([url, params], [previousUrl]) => {
+    const idx = url.indexOf('?');
+    const fromUrl: KV[] = [];
+    if (idx >= 0) {
+      new URLSearchParams(url.slice(idx + 1)).forEach((value, key) => {
+        fromUrl.push({ key, value, enabled: true });
       });
-      // 保留原来 disabled 的手动条目
-      const disabled = props.spec.queryParams.filter((p) => !p.enabled || !p.key);
-      const merged = [...nextParams, ...disabled];
-      if (kvListEqual(merged, props.spec.queryParams)) return;
-      spec.value = { ...props.spec, queryParams: merged };
-    } finally {
-      syncing = false;
     }
-  },
-  { flush: 'sync' }
-);
-watch(
-  () => props.spec.queryParams,
-  (params) => {
-    if (syncing) return;
-    syncing = true;
-    try {
-      const idx = props.spec.url.indexOf('?');
-      const base = idx < 0 ? props.spec.url : props.spec.url.slice(0, idx);
-      const parts: string[] = [];
-      for (const p of params) {
-        if (!p.enabled || !p.key) continue;
-        // 保留 {{var}} 字面
-        parts.push(`${encodeURIComponent(p.key)}=${encodeParamValue(p.value)}`);
-      }
-      const nextUrl = parts.length ? `${base}?${parts.join('&')}` : base;
-      if (nextUrl === props.spec.url) return;
-      spec.value = { ...props.spec, url: nextUrl };
-    } finally {
-      syncing = false;
+    // 参数表编辑的回传不应重新排序 disabled / 草稿行。
+    if (kvListEqual(fromUrl, params.filter((p) => p.enabled && p.key))) return;
+    // 保留 disabled 的手动条目和未填写参数名的草稿行。
+    fromUrl.push(...params.filter((p) => !p.enabled || !p.key));
+    if (kvListEqual(fromUrl, params)) return;
+
+    if (url !== previousUrl) {
+      spec.value = { ...props.spec, queryParams: fromUrl };
+      return;
     }
+
+    const base = idx < 0 ? url : url.slice(0, idx);
+    const parts = params
+      .filter((p) => p.enabled && p.key)
+      .map((p) => `${encodeURIComponent(p.key)}=${encodeParamValue(p.value)}`);
+    const nextUrl = parts.length ? `${base}?${parts.join('&')}` : base;
+    if (nextUrl !== url) spec.value = { ...props.spec, url: nextUrl };
   },
-  { deep: true, flush: 'sync' }
+  { deep: true }
 );
 
 // ---- KV 操作 ----
